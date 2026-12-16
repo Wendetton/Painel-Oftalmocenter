@@ -222,6 +222,7 @@ function gravarCacheSessao(
 // Formatos da API REST do Firestore (só os campos que usamos).
 interface ValorFirestore {
   stringValue?: string;
+  integerValue?: string;
   timestampValue?: string;
   booleanValue?: boolean;
   mapValue?: { fields?: Record<string, ValorFirestore> };
@@ -315,9 +316,22 @@ function gerarIdDocumento(): string {
   return id;
 }
 
+/**
+ * Código do paciente no ProDoctor, no formato do Firestore REST. O Eyenote usa
+ * esse campo (`prodoctorCodigo`) para salvar a receita no prontuário certo.
+ */
+function campoCodigoProDoctor(
+  codigo: number | null | undefined,
+): Record<string, ValorFirestore> {
+  return typeof codigo === "number" && Number.isInteger(codigo) && codigo > 0
+    ? { prodoctorCodigo: { integerValue: String(codigo) } }
+    : {};
+}
+
 async function criarPacienteNovo(
   medicoCodigo: string,
   nomePaciente: string,
+  codigoPacienteProDoctor?: number | null,
 ): Promise<string> {
   const id = gerarIdDocumento();
   await fetchFirestore(
@@ -330,6 +344,7 @@ async function criarPacienteNovo(
             fields: {
               name: { stringValue: nomePaciente },
               documentId: { stringValue: medicoCodigo },
+              ...campoCodigoProDoctor(codigoPacienteProDoctor),
               status: { stringValue: "active" },
               exams: {
                 mapValue: {
@@ -365,7 +380,11 @@ async function marcarExameEnviado(
   patientId: string,
   tipoExame: TipoExameEyenote,
   url: string,
+  codigoPacienteProDoctor?: number | null,
 ): Promise<void> {
+  // Grava o código do ProDoctor também aqui: cobre a ficha reaproveitada que
+  // foi criada antes de o painel passar a enviar o código.
+  const campoCodigo = campoCodigoProDoctor(codigoPacienteProDoctor);
   await fetchFirestore(
     `${BASE_FIRESTORE}:commit`,
     {
@@ -374,6 +393,7 @@ async function marcarExameEnviado(
           update: {
             name: `${BASE_FIRESTORE.replace("https://firestore.googleapis.com/v1/", "")}/patients/${patientId}`,
             fields: {
+              ...campoCodigo,
               exams: {
                 mapValue: {
                   fields: {
@@ -396,8 +416,11 @@ async function marcarExameEnviado(
               },
             },
           },
-          // Atualiza SÓ exams.{tipo} — não toca no outro exame nem no resto.
-          updateMask: { fieldPaths: [`exams.${tipoExame}`] },
+          // Atualiza SÓ exams.{tipo} (e o código do ProDoctor, se veio) — não
+          // toca no outro exame nem no resto.
+          updateMask: {
+            fieldPaths: [`exams.${tipoExame}`, ...Object.keys(campoCodigo)],
+          },
         },
       ],
     },
@@ -505,6 +528,8 @@ export function aquecerEnvioExame(
 export interface OpcoesEnvioExame {
   medicoCodigo: string;
   nomePaciente: string;
+  /** Código do paciente no ProDoctor; vai para a ficha do Eyenote. */
+  codigoPacienteProDoctor?: number | null;
   tipoExame: TipoExameEyenote;
   arquivo: File;
 }
@@ -560,7 +585,11 @@ export async function enviarExameParaEyenote(
         patientId = existente.id;
         reusado = true;
       } else {
-        patientId = await criarPacienteNovo(medicoCodigo, opts.nomePaciente);
+        patientId = await criarPacienteNovo(
+          medicoCodigo,
+          opts.nomePaciente,
+          opts.codigoPacienteProDoctor,
+        );
         reusado = false;
       }
       gravarCacheSessao(medicoCodigo, opts.nomePaciente, patientId);
@@ -578,7 +607,12 @@ export async function enviarExameParaEyenote(
     const url = await getDownloadURL(ref);
 
     // Atualiza o doc do paciente marcando o exame.
-    await marcarExameEnviado(patientId, opts.tipoExame, url);
+    await marcarExameEnviado(
+      patientId,
+      opts.tipoExame,
+      url,
+      opts.codigoPacienteProDoctor,
+    );
 
     return { ok: true, patientId, reusado };
   } catch (err) {

@@ -114,6 +114,7 @@ export default function AcaoMoverCard({
     const r = await enviarExameParaEyenote({
       medicoCodigo: codigoMedicoEyenote,
       nomePaciente: card.paciente.nome,
+      codigoPacienteProDoctor: card.paciente.codigo,
       tipoExame: tipo,
       arquivo,
     });
